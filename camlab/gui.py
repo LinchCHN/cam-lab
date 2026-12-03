@@ -10,8 +10,8 @@ from PySide6.QtCore import Qt, QThread, Signal, QUrl
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
-                               QPlainTextEdit, QPushButton, QSpinBox, QStatusBar,
-                               QVBoxLayout, QWidget)
+                               QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
+                               QStatusBar, QVBoxLayout, QWidget)
 
 from .base import Mode
 from .overlay import OverlayConfig, make_timestamped, now_str
@@ -81,6 +81,7 @@ class MainWindow(QMainWindow):
         self.worker: CaptureWorker | None = None
         self.recorder: RecorderThread | None = None
         self._switching = False               # 模式热切换防抖
+        self._last_frame: bytes | None = None
         self.out_dir = DEFAULT_OUT_DIR
         self._build_ui()
         self.live_overlay = [self._overlay_config()]      # 共享引用, 采集线程实时读取
@@ -178,17 +179,36 @@ class MainWindow(QMainWindow):
         lay_act.addWidget(self.btn_rec)
         lay_act.addStretch(1)
 
-        # 视频区
+        # 显示缩放选择
+        lay_disp = QHBoxLayout()
+        lay_disp.addWidget(QLabel("显示:"))
+        self.cmb_display = QComboBox()
+        self.cmb_display.addItem("适应窗口", userData="fit")
+        self.cmb_display.addItem("1:1 像素(滚动查看)", userData="native")
+        self.cmb_display.addItem("200% 放大", userData="zoom")
+        self.cmb_display.currentIndexChanged.connect(self._update_view)
+        lay_disp.addWidget(self.cmb_display)
+        self.lbl_disp_info = QLabel("")
+        lay_disp.addWidget(self.lbl_disp_info, 1)
+        lay_disp.addStretch(1)
+
+        # 视频区(滚动容器, 1:1时可平移)
         self.lbl_view = QLabel("选择设备后点【打开】")
         self.lbl_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_view.setMinimumSize(960, 420)
-        self.lbl_view.setStyleSheet("background:#111;color:#666;font-size:18px;")
+        self.lbl_view.setStyleSheet(
+            "background:#111;color:#666;font-size:18px;border:1px solid #333;")
+        self.scroll = QScrollArea()
+        self.scroll.setWidget(self.lbl_view)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         root.addWidget(gb_dev)
         root.addWidget(gb_mode)
         root.addWidget(gb_osd)
         root.addWidget(gb_act)
-        root.addWidget(self.lbl_view, 1)
+        root.addLayout(lay_disp)
+        root.addWidget(self.scroll, 1)
 
         self.status = QStatusBar()
         self.setStatusBar(self.status)
@@ -343,14 +363,47 @@ class MainWindow(QMainWindow):
         self.cmb_devices.setEnabled(True)
 
     # ---------- 帧回调 ----------
+    def _update_view(self):
+        """显示模式变化时重绘最后一帧。"""
+        if self._last_frame is not None:
+            h, w = self._last_frame.shape[:2]
+            self._show(self._last_frame, w, h)
+
     def _on_frame(self, frame: np.ndarray, info: dict):
         if not self.worker or not self.session:
             return                     # 关闭过程中的残留信号
         h, w = frame.shape[:2]
+        self._last_frame = frame
+        self._show(frame, w, h, info)
+
+    def _show(self, frame: np.ndarray, w: int, h: int, info: dict | None = None):
         img = QImage(frame.data, w, h, 3 * w, QImage.Format.Format_BGR888)
-        self.lbl_view.setPixmap(QPixmap.fromImage(img).scaled(
-            self.lbl_view.size(), Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation))
+        pix = QPixmap.fromImage(img)
+        mode = self.cmb_display.currentData() if hasattr(self, "cmb_display") else "fit"
+        lbl_w = max(self.scroll.viewport().width(), 100)
+        lbl_h = max(self.scroll.viewport().height(), 100)
+        if mode == "native":
+            self.scroll.setWidgetResizable(False)
+            self.lbl_view.resize(w, h)
+            scale_txt = "1:1"
+        else:
+            self.scroll.setWidgetResizable(True)
+            factor = (2.0 if mode == "zoom" else
+                      min(lbl_w / w, lbl_h / h))
+            pix = pix.scaled(int(w * factor), int(h * factor),
+                             Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+            scale_txt = f"{factor:.2f}x"
+        self.lbl_view.setPixmap(pix)
+        if info is not None and self.worker:
+            if mode == "fit" and factor < 1.0:
+                self.lbl_disp_info.setText(
+                    f"预览缩放 {scale_txt} (窗口<源分辨率, 细节差异请用1:1或录像查看)")
+            else:
+                self.lbl_disp_info.setText(f"显示 {scale_txt}")
+            self._update_status(info)
+
+    def _update_status(self, info: dict):
         med, p95, mx = self.worker.fps.interval_stats()
         rec = (f" | 录像中 {self.recorder.frames_written}帧"
                if self.recorder and self.recorder.is_alive() else "")
