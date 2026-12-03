@@ -149,13 +149,20 @@ def _draw_pil(frame: np.ndarray, lines: list[str], cfg: OverlayConfig) -> np.nda
             x0 = w - cfg.margin - tw_w
         else:
             x0 = cfg.margin
-        x0 = max(0, min(x0, w - tw_w))
-        y0 = max(0, min(y, h - th_h))
-        region = frame[y0:y0 + th_h, x0:x0 + tw_w].astype(np.float32)
-        alpha = tile_np[:, :, 3:4].astype(np.float32) / 255.0
-        rgb = tile_np[:, :, :3][:, :, ::-1].astype(np.float32)   # RGBA->BGR
-        frame[y0:y0 + th_h, x0:x0 + tw_w] = (rgb * alpha +
-                                             region * (1 - alpha)).astype(np.uint8)
+        x0 = max(0, min(x0, w - 1))
+        y0 = max(0, min(y, h - 1))
+        # 文字块可能超出画面边界(长文本/小分辨率): 裁掉出界部分
+        vis_w = min(tw_w, w - x0)
+        vis_h = min(th_h, h - y0)
+        if vis_w <= 0 or vis_h <= 0:
+            y += th_h + cfg.line_gap
+            continue
+        tile_vis = tile_np[:vis_h, :vis_w]
+        region = frame[y0:y0 + vis_h, x0:x0 + vis_w].astype(np.float32)
+        alpha = tile_vis[:, :, 3:4].astype(np.float32) / 255.0
+        rgb = tile_vis[:, :, :3][:, :, ::-1].astype(np.float32)   # RGBA->BGR
+        frame[y0:y0 + vis_h, x0:x0 + vis_w] = (rgb * alpha +
+                                               region * (1 - alpha)).astype(np.uint8)
         y += th_h + cfg.line_gap
     return frame
 

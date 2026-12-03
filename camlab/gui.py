@@ -34,6 +34,7 @@ class CaptureWorker(QThread):
         self.session = session
         self.overlay_ref = overlay_ref
         self.recorder: RecorderThread | None = None
+        self._osd_warned = False
         self._stop = False
         self.fps = FpsCounter()
         self.dropped = 0
@@ -62,7 +63,12 @@ class CaptureWorker(QThread):
             # 预览与录像共用同一份内嵌 OSD(预览即所得, 参数实时生效)
             overlay = self.overlay_ref[0]
             if overlay.enabled:
-                frame = make_timestamped(frame, overlay, info)
+                try:
+                    frame = make_timestamped(frame, overlay, info)
+                except Exception as exc:      # OSD 失败不影响采集(原帧继续)
+                    if not self._osd_warned:
+                        print("[camlab] OSD 绘制失败, 暂用原帧:", exc)
+                        self._osd_warned = True
             if self.recorder and self.recorder.is_alive():
                 self.recorder.put(frame, info)
             self.frameReady.emit(frame, info)
@@ -80,6 +86,7 @@ class MainWindow(QMainWindow):
         self.session = None
         self.worker: CaptureWorker | None = None
         self.recorder: RecorderThread | None = None
+        self._osd_warned = False
         self._switching = False               # 模式热切换防抖
         self._last_frame: bytes | None = None
         self.out_dir = DEFAULT_OUT_DIR
