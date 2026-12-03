@@ -309,8 +309,10 @@ class MainWindow(QMainWindow):
 
     def _start_worker(self):
         self.worker = CaptureWorker(self.session, self.live_overlay)
-        self.worker.frameReady.connect(self._on_frame)
-        self.worker.stateChanged.connect(self.status.showMessage)
+        self.worker.frameReady.connect(self._on_frame, Qt.ConnectionType.QueuedConnection)
+        self.worker.stateChanged.connect(self.status.showMessage,
+                                         Qt.ConnectionType.QueuedConnection)
+        self.worker.finished.connect(self.worker.deleteLater)   # 线程跑完才释放C++对象
         self.worker.start()
 
     def _on_mode_changed(self, _idx: int = 0):
@@ -356,9 +358,19 @@ class MainWindow(QMainWindow):
         if self.recorder:
             self._stop_record()
         if self.worker:
-            self.worker.request_stop()
-            self.worker.wait(3000)
-            self.worker = None
+            for sig, slot in ((self.worker.frameReady, self._on_frame),
+                              (self.worker.stateChanged, self.status.showMessage),
+                              (self.worker.finished, self.worker.deleteLater)):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass                      # 尚未连接
+            try:
+                self.worker.request_stop()
+                if not self.worker.wait(5000):
+                    print("[camlab] 采集线程未在5s内退出(继续)")
+            except RuntimeError:
+                pass                          # 线程已被deleteLater回收
         if self.session:
             self.session.close()
             self.session = None
