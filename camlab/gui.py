@@ -80,6 +80,7 @@ class MainWindow(QMainWindow):
         self.session = None
         self.worker: CaptureWorker | None = None
         self.recorder: RecorderThread | None = None
+        self._switching = False               # 模式热切换防抖
         self.out_dir = DEFAULT_OUT_DIR
         self._build_ui()
         self.live_overlay = [self._overlay_config()]      # 共享引用, 采集线程实时读取
@@ -88,6 +89,9 @@ class MainWindow(QMainWindow):
         for w in (self.ed_ts_fmt, self.ed_info_fmt):
             w.textChanged.connect(self._sync_live_overlay)
         self.ed_text.textChanged.connect(self._sync_live_overlay)
+        # 采集模式热切换: 开流状态下改分辨率/帧率/格式/Binning 即时生效
+        for w in (self.cmb_mode, self.cmb_fps, self.cmb_pixel, self.cmb_binning):
+            w.currentIndexChanged.connect(self._on_mode_changed)
         self.refresh_devices()
 
     # ---------- UI ----------
@@ -272,12 +276,54 @@ class MainWindow(QMainWindow):
         self.btn_snap.setEnabled(True)
         self.btn_rec.setEnabled(True)
         self.cmb_devices.setEnabled(False)
-        self.worker = CaptureWorker(session, self.live_overlay)
+        self._start_worker()
+        self.status.showMessage(
+            f"已打开 {dev.label()}  实际模式: {actual.label()} (协商值, 可能与选择就近)")
+
+    def _start_worker(self):
+        self.worker = CaptureWorker(self.session, self.live_overlay)
         self.worker.frameReady.connect(self._on_frame)
         self.worker.stateChanged.connect(self.status.showMessage)
         self.worker.start()
-        self.status.showMessage(
-            f"已打开 {dev.label()}  实际模式: {actual.label()} (协商值, 可能与选择就近)")
+
+    def _on_mode_changed(self, _idx: int = 0):
+        """开流中修改分辨率/帧率/格式/Binning: 异步热重启会话, UI 不冻结。"""
+        if not self.session or not self.worker or self._switching:
+            return                                  # 未开流/切换中, 仅记录选择
+        self._switching = True
+        dev = self.session.device
+        if self.recorder and self.recorder.is_alive():
+            self._stop_record()                     # 分辨率变化需换新文件
+            self.status.showMessage("分辨率变更, 录像已分段保存")
+        old_worker, self.worker = self.worker, None
+        status_before = self.status.currentMessage()
+        self.status.showMessage("切换模式中...")
+
+        def _after_stop():
+            old_worker.deleteLater()
+            try:
+                self.session.close()
+                backend = registry.get(dev.backend)
+                session = backend.open(dev.id)
+                actual = session.start(self._current_mode())
+            except Exception as exc:
+                self.session = None
+                self._switching = False
+                self.btn_open.setText("打开")
+                self.btn_snap.setEnabled(False)
+                self.btn_rec.setEnabled(False)
+                self.cmb_devices.setEnabled(True)
+                self.status.showMessage(status_before)
+                QMessageBox.critical(self, "切换失败", f"{exc}\n\n请重新点【打开】")
+                return
+            self.session = session
+            self._start_worker()
+            self._switching = False
+            self.status.showMessage(
+                f"模式已切换: {actual.label()} (协商值) | 设备 {dev.name}")
+
+        old_worker.finished.connect(_after_stop)
+        old_worker.request_stop()
 
     def close_camera(self):
         if self.recorder:
