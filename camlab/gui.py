@@ -452,8 +452,17 @@ class MainWindow(QMainWindow):
         if frame is None:
             QMessageBox.warning(self, "抓拍失败", "取帧超时")
             return
-        path = save_snapshot(frame, self._out_dir_resolved(), now_str())
-        self.status.showMessage(f"抓拍已保存: {path}")
+        # 抓拍与预览/录像一致: 带时间戳等OSD标注(预览即所得)
+        overlay = self.live_overlay[0]
+        w = self.worker
+        info = {"device": self.session.device.name,
+                "mode": self.session.actual_mode.label() if self.session.actual_mode else "",
+                "fps": w.fps.fps if w else 0.0,
+                "frames": w.frames if w else 0, "dropped": w.dropped if w else 0,
+                "rec": bool(self.recorder and self.recorder.is_alive())}
+        path = save_snapshot(frame, self._out_dir_resolved(),
+                             overlay=overlay, info=info)
+        self.status.showMessage(f"抓拍已保存(含OSD): {path}")
 
     def toggle_record(self):
         if self.recorder and self.recorder.is_alive():
